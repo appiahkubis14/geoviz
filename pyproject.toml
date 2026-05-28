@@ -1,0 +1,148 @@
+[build-system]
+requires = ["hatchling>=1.21.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "geoviz"
+version = "1.0.0"
+description = "Zero-config instant visualization for any geospatial data"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Your Name", email = "your@email.com" }]
+keywords = [
+  "geospatial", "visualization", "gis", "maps", "raster", "vector",
+  "pmtiles", "stac", "folium", "geopandas", "rasterio",
+]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: GIS",
+  "Topic :: Scientific/Engineering :: Visualization",
+  "Typing :: Typed",
+]
+requires-python = ">=3.9"
+dependencies = [
+  "click>=8.1.0",
+  "rich>=13.0.0",
+  "geopandas>=0.14.0",
+  "shapely>=2.0.0",
+  "pyproj>=3.6.0",
+  "folium>=0.15.0",
+  "branca>=0.7.0",
+  "matplotlib>=3.7.0",
+  "numpy>=1.24.0",
+  "pillow>=10.0.0",
+  "pydantic>=2.0.0",
+  "requests>=2.31.0",
+  "tqdm>=4.65.0",
+  "packaging>=23.0",
+]
+
+[project.optional-dependencies]
+raster = [
+  "rasterio>=1.3.0",
+  "rioxarray>=0.15.0",
+  "xarray>=2023.1.0",
+]
+notebook = [
+  "ipython>=8.0.0",
+  "ipywidgets>=8.0.0",
+  "ipyleaflet>=0.18.0",
+  "jupyter>=1.0.0",
+]
+server = [
+  "localtileserver>=0.10.0",
+  "flask>=3.0.0",
+  "werkzeug>=3.0.0",
+]
+cloud = [
+  "pystac-client>=0.7.0",
+  "pystac>=1.9.0",
+  "boto3>=1.34.0",
+]
+full = [
+  "geoviz[raster,notebook,server,cloud]",
+]
+dev = [
+  "pytest>=7.4.0",
+  "pytest-cov>=4.1.0",
+  "pytest-mock>=3.11.0",
+  "pytest-timeout>=2.1.0",
+  "mypy>=1.7.0",
+  "ruff>=0.1.0",
+  "black>=23.0.0",
+  "pre-commit>=3.5.0",
+  "types-requests>=2.31.0",
+]
+test = [
+  "pytest>=7.4.0",
+  "pytest-cov>=4.1.0",
+  "pytest-mock>=3.11.0",
+  "pytest-timeout>=2.1.0",
+  "click>=8.1.0",
+]
+docs = [
+  "mkdocs>=1.5.0",
+  "mkdocs-material>=9.4.0",
+  "mkdocstrings[python]>=0.24.0",
+  "mkdocs-autorefs>=0.5.0",
+]
+
+[project.urls]
+Homepage = "https://geoviz.readthedocs.io"
+Repository = "https://github.com/your-org/geoviz"
+Documentation = "https://geoviz.readthedocs.io"
+Issues = "https://github.com/your-org/geoviz/issues"
+Changelog = "https://github.com/your-org/geoviz/blob/main/CHANGELOG.md"
+
+[project.scripts]
+geoviz = "geoviz.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["geoviz"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/.github", "/docs", "/tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v --tb=short --timeout=60"
+filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]
+
+[tool.coverage.run]
+source = ["geoviz"]
+omit = ["tests/*", "geoviz/__main__.py"]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
+strict = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM"]
+ignore = ["E501", "B008", "B904"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["geoviz"]
+
+[tool.black]
+line-length = 100
+target-version = ["py39", "py310", "py311", "py312"]

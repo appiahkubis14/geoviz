@@ -1,0 +1,105 @@
+site_name: geoviz
+site_description: Zero-config instant visualization for any geospatial data
+site_url: https://geoviz.readthedocs.io
+repo_url: https://github.com/yourusername/geoviz
+repo_name: yourusername/geoviz
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: teal
+      accent: cyan
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: teal
+      accent: cyan
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  font:
+    text: Inter
+    code: JetBrains Mono
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - navigation.instant
+    - search.suggest
+    - search.highlight
+    - content.tabs.link
+    - content.code.copy
+    - content.code.annotate
+    - toc.follow
+  icon:
+    repo: fontawesome/brands/github
+
+plugins:
+  - search
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          options:
+            show_source: true
+            show_root_heading: true
+            show_category_heading: true
+            show_signature_annotations: true
+            members_order: source
+            separate_signature: true
+
+markdown_extensions:
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - admonition
+  - pymdownx.details
+  - attr_list
+  - md_in_html
+  - tables
+  - footnotes
+  - toc:
+      permalink: true
+
+nav:
+  - Home: index.md
+  - Getting Started:
+    - Installation: installation.md
+    - Quickstart: quickstart.md
+  - User Guide:
+    - Supported Formats: formats.md
+    - Themes & Styling: themes.md
+    - CLI Reference: cli.md
+    - Configuration: configuration.md
+  - API Reference:
+    - geoviz.core: api/core.md
+    - geoviz.vector: api/vector.md
+    - geoviz.raster: api/raster.md
+    - geoviz.pmtiles: api/pmtiles.md
+    - geoviz.stac: api/stac.md
+    - geoviz.comparison: api/comparison.md
+    - geoviz.themes: api/themes.md
+    - geoviz.models: api/models.md
+    - geoviz.utils: api/utils.md
+    - geoviz.exceptions: api/exceptions.md
+  - Contributing: contributing.md
+  - Changelog: changelog.md
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/yourusername/geoviz
+    - icon: fontawesome/brands/python
+      link: https://pypi.org/project/geoviz/
+  version:
+    provider: mike
