@@ -55,7 +55,7 @@ interactive HTML map — all with one command.
 ```bash
 pip install geoviz                      # core (vectors + CLI)
 pip install "geoviz[raster]"            # + GeoTIFF / NetCDF
-pip install "geoviz[full]"              # everything
+pip install geoviz["full"]           # everything
 ```
 
 ### CLI — 30-second workflow

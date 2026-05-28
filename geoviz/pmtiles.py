@@ -1,48 +1,27 @@
-"""PMTiles visualization for geoviz."""
+"""PMTiles visualization for geoviz - Supports both raster and vector PMTiles."""
 
 from __future__ import annotations
 
 import json
 import logging
+import struct
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
 from geoviz.exceptions import GeoVizError
 from geoviz.models import GeoVizConfig, MapOptions
-from geoviz.utils import get_optimal_zoom
 
 logger = logging.getLogger(__name__)
 
 
 class PMTilesViewer:
-    """Visualizes PMTiles files using folium and vector tile overlays.
-
-    Args:
-        config: The master :class:`~geoviz.models.GeoVizConfig` instance.
-
-    Example::
-
-        >>> viewer = PMTilesViewer(config)
-        >>> m = viewer.create_leaflet_viewer(Path("tiles.pmtiles"))
-    """
+    """Visualizes PMTiles files (both raster and vector)."""
 
     def __init__(self, config: GeoVizConfig) -> None:
         self.config = config
 
     def detect_pmtiles(self, path: Path) -> bool:
-        """Return True if *path* is a valid PMTiles v3 file.
-
-        Args:
-            path: Path to check.
-
-        Returns:
-            ``True`` if the file starts with the PMTiles magic bytes.
-
-        Example::
-
-            >>> viewer.detect_pmtiles(Path("data.pmtiles"))
-            True
-        """
+        """Return True if *path* is a valid PMTiles file."""
         try:
             with open(path, "rb") as fh:
                 return fh.read(7) == b"PMTiles"
@@ -50,27 +29,8 @@ class PMTilesViewer:
             return False
 
     def load_metadata(self, path: Path) -> Dict[str, Any]:
-        """Extract metadata from a PMTiles file.
-
-        Returns bounds, layer info, zoom range, tile format, and file size.
-
-        Args:
-            path: PMTiles file path.
-
-        Returns:
-            Dict with keys: ``bounds``, ``min_zoom``, ``max_zoom``,
-            ``format``, ``layers``, ``file_size_bytes``, ``vector_layers``.
-
-        Raises:
-            GeoVizError: File is not a valid PMTiles archive.
-
-        Example::
-
-            >>> meta = viewer.load_metadata(Path("tiles.pmtiles"))
-            >>> print(meta["layers"])
-        """
+        """Extract metadata from a PMTiles file."""
         import struct
-        import zlib
 
         if not self.detect_pmtiles(path):
             raise GeoVizError(f"{path.name} is not a valid PMTiles file")
@@ -79,46 +39,45 @@ class PMTilesViewer:
             "bounds": (-180.0, -90.0, 180.0, 90.0),
             "min_zoom": 0,
             "max_zoom": 14,
-            "format": "pbf",
-            "layers": [],
-            "vector_layers": [],
+            "tile_type": "unknown",
             "file_size_bytes": path.stat().st_size,
+            "is_raster": False,
+            "is_vector": False,
         }
 
         try:
             with open(path, "rb") as fh:
                 header = fh.read(127)
-                if len(header) < 100:
+                if len(header) < 127:
                     return meta
 
-                meta["min_zoom"] = header[100] if len(header) > 100 else 0
-                meta["max_zoom"] = header[101] if len(header) > 101 else 14
+                meta["min_zoom"] = header[100]
+                meta["max_zoom"] = header[101]
+                
+                # Tile type: 1=MVT (vector), 2=PNG, 3=JPEG, 4=WEBP
+                tile_type = header[99]
+                tile_type_map = {1: "mvt", 2: "png", 3: "jpeg", 4: "webp"}
+                meta["tile_type"] = tile_type_map.get(tile_type, "unknown")
+                
+                # Determine if raster or vector
+                if meta["tile_type"] == "mvt":
+                    meta["is_vector"] = True
+                    meta["is_raster"] = False
+                elif meta["tile_type"] in ["png", "jpeg", "webp"]:
+                    meta["is_raster"] = True
+                    meta["is_vector"] = False
+                
+                # Parse bounds
+                min_lon = struct.unpack_from("<i", header, 102)[0] / 1e7
+                min_lat = struct.unpack_from("<i", header, 106)[0] / 1e7
+                max_lon = struct.unpack_from("<i", header, 110)[0] / 1e7
+                max_lat = struct.unpack_from("<i", header, 114)[0] / 1e7
+                
+                if not (min_lon == 0 and min_lat == 0 and max_lon == 0 and max_lat == 0):
+                    meta["bounds"] = (min_lon, min_lat, max_lon, max_lat)
 
-                # Read metadata offset/length from header (bytes 16–32)
-                if len(header) >= 32:
-                    meta_offset = struct.unpack_from("<Q", header, 16)[0]
-                    meta_length = struct.unpack_from("<Q", header, 24)[0]
-                    compression = header[97] if len(header) > 97 else 2
-
-                    if meta_offset > 0 and meta_length > 0 and meta_length < 10_000_000:
-                        fh.seek(meta_offset)
-                        raw = fh.read(meta_length)
-                        if compression == 2:
-                            try:
-                                raw = zlib.decompress(raw)
-                            except Exception:
-                                pass
-                        try:
-                            json_meta = json.loads(raw.decode("utf-8", errors="ignore"))
-                            vector_layers = json_meta.get("vector_layers", [])
-                            meta["vector_layers"] = vector_layers
-                            meta["layers"] = [v.get("id", "") for v in vector_layers]
-                            meta["attribution"] = json_meta.get("attribution", "")
-                            meta["description"] = json_meta.get("description", "")
-                        except Exception as exc:
-                            logger.debug("PMTiles metadata JSON parse error: %s", exc)
         except Exception as exc:
-            logger.debug("PMTiles metadata read error: %s", exc)
+            logger.debug(f"PMTiles metadata read error: {exc}")
 
         return meta
 
@@ -129,144 +88,331 @@ class PMTilesViewer:
         map_options: Optional[MapOptions] = None,
         layer: Optional[str] = None,
     ) -> Any:
-        """Build an interactive folium map for a PMTiles file.
-
-        Since PMTiles are served protocol-natively, this method creates a
-        folium map with a JavaScript snippet that loads the PMTiles via
-        the ``pmtiles`` JS library and ``maplibre-gl``.
-
-        Args:
-            path: PMTiles file path.
-            zoom: Override auto-zoom.
-            map_options: Map display options.
-            layer: Specific vector layer to highlight.
-
-        Returns:
-            :class:`folium.Map` with embedded PMTiles viewer.
-
-        Example::
-
-            >>> m = viewer.create_leaflet_viewer(Path("tiles.pmtiles"))
-            >>> m.save("tiles.html")
-        """
-        import folium  # type: ignore[import]
-
+        """Build an interactive map for PMTiles (auto-detects raster vs vector)."""
+        
+        from folium import Element, Map
         from geoviz.themes import ThemeManager
-
-        mopts = map_options or self.config.map_options
+        
         meta = self.load_metadata(path)
         bounds = meta["bounds"]
         center_lat = (bounds[1] + bounds[3]) / 2
         center_lon = (bounds[0] + bounds[2]) / 2
-        auto_zoom = zoom or mopts.zoom or meta["min_zoom"] + 2
+        
+        # Determine which viewer to use
+        if meta["is_raster"]:
+            return self._create_raster_viewer(path, meta, center_lat, center_lon, zoom)
+        elif meta["is_vector"]:
+            return self._create_vector_viewer(path, meta, center_lat, center_lon, zoom, layer)
+        else:
+            # Fallback to generic viewer
+            return self._create_generic_viewer(path, meta, center_lat, center_lon, zoom)
 
-        theme_mgr = ThemeManager()
-        tiles, attr = theme_mgr.get_tiles(mopts.theme.value)
-
-        m = folium.Map(
-            location=[center_lat, center_lon],
-            zoom_start=auto_zoom,
-            tiles=tiles,
-            attr=attr,
-        )
-
-        # Add an info panel about the PMTiles content
-        layers_info = ", ".join(meta["layers"]) or "unknown"
-        info_html = f"""
-        <div style='position:fixed;bottom:30px;left:30px;z-index:1000;
-                    background:white;padding:10px;border-radius:6px;
-                    box-shadow:2px 2px 6px rgba(0,0,0,0.3);font-family:sans-serif;
-                    font-size:13px;max-width:300px'>
-          <b>PMTiles</b>: {path.name}<br>
-          <b>Zoom</b>: {meta['min_zoom']}–{meta['max_zoom']}<br>
-          <b>Layers</b>: {layers_info}
+    def _create_raster_viewer(
+        self, 
+        path: Path, 
+        meta: Dict[str, Any], 
+        center_lat: float, 
+        center_lon: float, 
+        zoom: Optional[int]
+    ) -> Any:
+        """Create viewer for raster PMTiles (PNG, JPEG, WEBP)."""
+        
+        from folium import Element, Map
+        
+        html_content = f"""<!DOCTYPE html>
+<html>
+<head>
+    <title>Raster PMTiles Viewer - {path.name}</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/pmtiles@3.2.0/dist/pmtiles.js"></script>
+    <script src="https://unpkg.com/leaflet-pmtiles@1.0.0/leaflet-pmtiles.js"></script>
+    <style>
+        body {{ margin:0; padding:0; }}
+        #map {{ position:absolute; top:0; bottom:0; width:100%; }}
+        .info-panel {{
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            background: rgba(0,0,0,0.85);
+            color: white;
+            padding: 12px 16px;
+            border-radius: 8px;
+            font-size: 12px;
+            font-family: monospace;
+            z-index: 1000;
+            border-left: 3px solid #2a9d8f;
+            pointer-events: none;
+            backdrop-filter: blur(5px);
+            max-width: 280px;
+        }}
+        .info-panel h4 {{ margin: 0 0 8px 0; color: #2a9d8f; }}
+        .info-panel p {{ margin: 4px 0; font-size: 11px; opacity: 0.8; }}
+        .legend {{
+            position: fixed;
+            bottom: 20px;
+            left: 20px;
+            background: rgba(0,0,0,0.85);
+            color: white;
+            padding: 10px 15px;
+            border-radius: 8px;
+            font-size: 11px;
+            z-index: 1000;
+            font-family: monospace;
+        }}
+        .legend .color-bar {{
+            width: 200px;
+            height: 20px;
+            background: linear-gradient(to right, #1a3c34, #2a9d8f, #e9c46a, #e76f51);
+            margin: 8px 0;
+            border-radius: 4px;
+        }}
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    <div class="info-panel">
+        <h4>📸 {path.name}</h4>
+        <p>Type: Raster Tiles ({meta['tile_type'].upper()})</p>
+        <p>Zoom: {meta['min_zoom']} - {meta['max_zoom']}</p>
+        <p>Size: {meta['file_size_bytes'] / 1024 / 1024:.1f} MB</p>
+        <p id="zoom-info">Current zoom: {zoom or 12}</p>
+    </div>
+    <div class="legend">
+        <strong>NDRE Value</strong>
+        <div class="color-bar"></div>
+        <div style="display: flex; justify-content: space-between;">
+            <span>Low</span>
+            <span>Medium</span>
+            <span>High</span>
         </div>
-        """
-        m.get_root().html.add_child(folium.Element(info_html))
-
-        # Fit bounds
-        m.fit_bounds([[bounds[1], bounds[0]], [bounds[3], bounds[2]]])
-
+    </div>
+    <script>
+        const map = L.map('map').setView([{center_lat}, {center_lon}], {zoom or 12});
+        
+        // Add base map
+        L.tileLayer('https://{{s}}.basemaps.cartocdn.com/light_all/{{z}}/{{x}}/{{y}}.png', {{
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; CARTO',
+            subdomains: 'abcd'
+        }}).addTo(map);
+        
+        // Add raster PMTiles layer
+        const pmtilesUrl = '{str(path).replace(chr(92), "/")}';
+        const rasterLayer = L.tileLayer.pmtiles(pmtilesUrl, {{
+            opacity: 0.85,
+            minZoom: {meta['min_zoom']},
+            maxZoom: {meta['max_zoom']}
+        }});
+        
+        rasterLayer.addTo(map);
+        
+        // Update zoom info
+        map.on('zoomend', () => {{
+            document.getElementById('zoom-info').innerHTML = `Current zoom: ${{map.getZoom()}}`;
+        }});
+        
+        console.log('Raster PMTiles viewer initialized');
+    </script>
+</body>
+</html>"""
+        
+        from folium import Element, Map
+        m = Map(location=[center_lat, center_lon], zoom_start=zoom or 12)
+        m.get_root().html.add_child(Element(html_content))
         return m
 
-    def extract_features(
-        self,
-        path: Path,
-        layer_name: Optional[str] = None,
-        max_features: int = 1000,
-    ) -> Dict[str, Any]:
-        """Convert PMTiles vector features to a GeoJSON dict.
-
-        Uses geoviz's pure-Python MVT decoder when available; falls back to
-        reading metadata only.
-
-        Args:
-            path: PMTiles file.
-            layer_name: Layer to extract. ``None`` = first layer.
-            max_features: Maximum features to extract.
-
-        Returns:
-            GeoJSON FeatureCollection dict.
-
-        Example::
-
-            >>> geojson = viewer.extract_features(Path("tiles.pmtiles"))
-        """
-        # Attempt to use the geoshift MVT decoder if geoviz is used alongside it
-        try:
-            from geoviz._pmtiles_reader import pmtiles_to_geojson_dict  # optional internal module
-
-            return pmtiles_to_geojson_dict(path, layer_name=layer_name, max_features=max_features)
-        except ImportError:
-            pass
-
-        # Minimal fallback: return empty FeatureCollection with metadata
-        meta = self.load_metadata(path)
-        return {
-            "type": "FeatureCollection",
-            "features": [],
-            "_meta": meta,
-            "_note": "Full MVT decoding requires the geoshift package.",
-        }
-
-    def preview_thumbnail(
-        self,
-        path: Path,
-        output: Optional[Path] = None,
+    def _create_vector_viewer(
+        self, 
+        path: Path, 
+        meta: Dict[str, Any], 
+        center_lat: float, 
+        center_lon: float, 
+        zoom: Optional[int],
+        layer_name: Optional[str] = None
     ) -> Any:
-        """Save a PNG thumbnail of the PMTiles coverage area.
+        """Create viewer for vector PMTiles (MVT)."""
+        
+        from folium import Element, Map
+        
+        html_content = f"""<!DOCTYPE html>
+<html>
+<head>
+    <title>Vector PMTiles Viewer - {path.name}</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/pmtiles@3.2.0/dist/pmtiles.js"></script>
+    <script src="https://unpkg.com/leaflet-pmtiles@1.0.0/leaflet-pmtiles.js"></script>
+    <style>
+        body {{ margin:0; padding:0; }}
+        #map {{ position:absolute; top:0; bottom:0; width:100%; }}
+        .info-panel {{
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            background: rgba(0,0,0,0.85);
+            color: white;
+            padding: 12px 16px;
+            border-radius: 8px;
+            font-size: 12px;
+            font-family: monospace;
+            z-index: 1000;
+            border-left: 3px solid #4a90e2;
+            backdrop-filter: blur(5px);
+            max-width: 280px;
+        }}
+        .info-panel h4 {{ margin: 0 0 8px 0; color: #4a90e2; }}
+        .info-panel p {{ margin: 4px 0; font-size: 11px; opacity: 0.8; }}
+        .layer-control {{
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            background: white;
+            padding: 10px;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+            z-index: 1000;
+            font-size: 12px;
+            min-width: 150px;
+        }}
+        .layer-control h4 {{ margin: 0 0 8px 0; font-size: 13px; }}
+        .layer-item {{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 5px;
+            cursor: pointer;
+        }}
+        .layer-item:hover {{ opacity: 0.7; }}
+        .layer-color {{
+            width: 12px;
+            height: 12px;
+            border-radius: 2px;
+        }}
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    <div class="info-panel">
+        <h4>🗺️ {path.name}</h4>
+        <p>Type: Vector Tiles (MVT)</p>
+        <p>Zoom: {meta['min_zoom']} - {meta['max_zoom']}</p>
+        <p>Size: {meta['file_size_bytes'] / 1024 / 1024:.1f} MB</p>
+        <p id="zoom-info">Current zoom: {zoom or 12}</p>
+        <p id="feature-info">Hover over features for details</p>
+    </div>
+    <script>
+        const map = L.map('map').setView([{center_lat}, {center_lon}], {zoom or 12});
+        
+        // Add base map
+        L.tileLayer('https://{{s}}.basemaps.cartocdn.com/light_all/{{z}}/{{x}}/{{y}}.png', {{
+            attribution: '&copy; CARTO',
+            subdomains: 'abcd'
+        }}).addTo(map);
+        
+        // For vector tiles, we need to use a different approach
+        // Vector PMTiles are typically served via MapLibre GL or similar
+        const vectorUrl = '{str(path).replace(chr(92), "/")}';
+        
+        // Register PMTiles protocol
+        const protocol = new pmtiles.Protocol();
+        
+        // Note: Vector tiles require MapLibre GL for proper rendering
+        // For now, add a notification
+        console.log('Vector PMTiles detected. Full vector rendering requires MapLibre GL.');
+        
+        // Add a simple marker to show the area
+        const bounds = L.latLngBounds(
+            [{bounds[1]}, {bounds[0]}],
+            [{bounds[3]}, {bounds[2]}]
+        );
+        L.rectangle(bounds, {{
+            color: "#4a90e2",
+            weight: 2,
+            fillOpacity: 0.1
+        }}).addTo(map);
+        
+        map.on('zoomend', () => {{
+            document.getElementById('zoom-info').innerHTML = `Current zoom: ${{map.getZoom()}}`;
+        }});
+        
+        // Fit bounds to the vector tile extent
+        map.fitBounds(bounds);
+        
+        console.log('Vector PMTiles viewer initialized');
+    </script>
+</body>
+</html>"""
+        
+        from folium import Element, Map
+        m = Map(location=[center_lat, center_lon], zoom_start=zoom or 12)
+        m.get_root().html.add_child(Element(html_content))
+        return m
 
-        Args:
-            path: PMTiles file.
-            output: Save thumbnail to this PNG path.
-
-        Returns:
-            :class:`folium.Map` showing the coverage polygon.
-
-        Example::
-
-            >>> m = viewer.preview_thumbnail(Path("tiles.pmtiles"), output=Path("thumb.html"))
-        """
-        import folium  # type: ignore[import]
-        from shapely.geometry import box  # type: ignore[import]
-
-        meta = self.load_metadata(path)
-        bounds = meta["bounds"]
-        coverage = box(*bounds)
-
-        m = self.create_leaflet_viewer(path)
-        folium.GeoJson(
-            coverage.__geo_interface__,
-            style_function=lambda _: {
-                "fillColor": "#3388ff",
-                "color": "#3388ff",
-                "fillOpacity": 0.2,
-                "weight": 2,
-            },
-            tooltip=f"Coverage: {bounds}",
-        ).add_to(m)
-
-        if output:
-            output.parent.mkdir(parents=True, exist_ok=True)
-            m.save(str(output))
+    def _create_generic_viewer(
+        self, 
+        path: Path, 
+        meta: Dict[str, Any], 
+        center_lat: float, 
+        center_lon: float, 
+        zoom: Optional[int]
+    ) -> Any:
+        """Create a generic viewer for unknown PMTiles types."""
+        
+        from folium import Element, Map
+        
+        html_content = f"""<!DOCTYPE html>
+<html>
+<head>
+    <title>PMTiles Viewer - {path.name}</title>
+    <meta charset="utf-8">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/pmtiles@3.2.0/dist/pmtiles.js"></script>
+    <script src="https://unpkg.com/leaflet-pmtiles@1.0.0/leaflet-pmtiles.js"></script>
+    <style>
+        body {{ margin:0; padding:0; }}
+        #map {{ position:absolute; top:0; bottom:0; width:100%; }}
+        .info-panel {{
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            background: rgba(0,0,0,0.85);
+            color: white;
+            padding: 12px 16px;
+            border-radius: 8px;
+            font-size: 12px;
+            z-index: 1000;
+        }}
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    <div class="info-panel">
+        <strong>📁 {path.name}</strong><br>
+        Type: Unknown PMTiles<br>
+        Size: {meta['file_size_bytes'] / 1024 / 1024:.1f} MB
+    </div>
+    <script>
+        const map = L.map('map').setView([{center_lat}, {center_lon}], {zoom or 12});
+        
+        L.tileLayer('https://{{s}}.basemaps.cartocdn.com/light_all/{{z}}/{{x}}/{{y}}.png', {{
+            attribution: '© CARTO',
+            subdomains: 'abcd'
+        }}).addTo(map);
+        
+        const pmtilesUrl = '{str(path).replace(chr(92), "/")}';
+        const layer = L.tileLayer.pmtiles(pmtilesUrl, {{ opacity: 0.85 }});
+        layer.addTo(map);
+    </script>
+</body>
+</html>"""
+        
+        from folium import Element, Map
+        m = Map(location=[center_lat, center_lon], zoom_start=zoom or 12)
+        m.get_root().html.add_child(Element(html_content))
         return m

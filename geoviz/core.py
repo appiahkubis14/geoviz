@@ -543,9 +543,101 @@ class GeoViz:
         **kwargs: Any,
     ) -> Any:
         from geoviz.pmtiles import PMTilesViewer
-
+        
         viewer = PMTilesViewer(self.config)
-        return viewer.create_leaflet_viewer(path, zoom=zoom, map_options=mopts, **kwargs)
+        meta = viewer.load_metadata(path)
+        
+        logger.info(f"PMTiles type: {'Raster' if meta['is_raster'] else 'Vector' if meta['is_vector'] else 'Unknown'}")
+        
+        # Create the appropriate viewer
+        m = viewer.create_leaflet_viewer(path, zoom=zoom, map_options=mopts, **kwargs)
+        
+        return m
+        
+        
+        
+    def _view_raster_pmtiles(
+        self,
+        path: Path,
+        zoom: Optional[int],
+        mopts: MapOptions,
+        **kwargs: Any,
+    ) -> Any:
+        """Handle raster PMTiles by starting a local tile server."""
+        import folium
+        import threading
+        import http.server
+        import socketserver
+        from geoviz.themes import ThemeManager
+        
+        # Parse metadata
+        import struct
+        with open(path, "rb") as fh:
+            header = fh.read(127)
+            min_lon = struct.unpack_from("<i", header, 102)[0] / 1e7
+            min_lat = struct.unpack_from("<i", header, 106)[0] / 1e7
+            max_lon = struct.unpack_from("<i", header, 110)[0] / 1e7
+            max_lat = struct.unpack_from("<i", header, 114)[0] / 1e7
+            bounds = (min_lon, min_lat, max_lon, max_lat)
+            center_lat = (bounds[1] + bounds[3]) / 2
+            center_lon = (bounds[0] + bounds[2]) / 2
+        
+        # Start a simple HTTP server to serve the PMTiles file
+        import os
+        os.chdir(path.parent)
+        
+        class PMTilesHandler(http.server.SimpleHTTPRequestHandler):
+            def end_headers(self):
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.send_header('Access-Control-Allow-Methods', 'GET')
+                super().end_headers()
+            
+            def log_message(self, format, *args):
+                pass  # Suppress logs
+        
+        PORT = 8765
+        handler = PMTilesHandler
+        
+        # Check if server is already running
+        if not hasattr(self, '_pmtiles_server'):
+            self._pmtiles_server = socketserver.TCPServer(("", PORT), handler)
+            server_thread = threading.Thread(target=self._pmtiles_server.serve_forever)
+            server_thread.daemon = True
+            server_thread.start()
+            logger.info(f"PMTiles server started on port {PORT}")
+        
+        # Create map
+        theme_mgr = ThemeManager()
+        tiles, attr = theme_mgr.get_tiles(mopts.theme.value)
+        
+        m = folium.Map(
+            location=[center_lat, center_lon],
+            zoom_start=zoom or 12,
+            tiles=tiles,
+            attr=attr,
+        )
+        
+        # Add raster tile layer
+        tile_url = f"http://localhost:{PORT}/{path.name}" + "/{z}/{x}/{y}"
+        
+        folium.TileLayer(
+            tiles=tile_url,
+            attr="NDRE Tiles",
+            name="NDRE Raster",
+            overlay=True,
+            control=True,
+            opacity=0.85,
+            tms=False
+        ).add_to(m)
+        
+        folium.LayerControl().add_to(m)
+        m.fit_bounds([[bounds[1], bounds[0]], [bounds[3], bounds[2]]])
+        
+        return m
+        
+        
+        
+        
 
     def _vector_profile(
         self,
